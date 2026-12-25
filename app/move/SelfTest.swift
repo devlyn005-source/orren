@@ -1,5 +1,6 @@
 import AppKit
 import simd
+import SceneKit
 import SwiftUI
 
 /// Exercises chat, sign-in detection, voice and the window without an account or a microphone.
@@ -220,6 +221,7 @@ final class SelfTest {
         var w = Set<String>()
         check("battery warns once at 20 and once at 10", News.warn(30, charging: false, told: &w) == nil && News.warn(20, charging: false, told: &w) != nil && News.warn(19, charging: false, told: &w) == nil && News.warn(9, charging: false, told: &w) != nil && News.warn(9, charging: true, told: &w) == nil)
         check("medieval lettering is on this Mac", Ledge.font(20).fontName == "Luminari-Regular")
+        testHeld(v, run, shot)
         // Hearing the beat: made-up drums at known tempos, then talking and hiss, which must not set him off.
         func listen(_ seconds: Double, _ make: (Double) -> Float) -> BeatFinder.Beat {
             let f = BeatFinder(rate: 48000)
@@ -295,6 +297,94 @@ final class SelfTest {
         chat.claude.sessionID = savedSession
         NSApp.terminate(nil)
     }
+
+    /// Files handed to him, held, and taken back, with a pretend mouse and a folder of their own.
+    private func testHeld(_ v: CharacterView, _ run: (Double) -> Void, _ shot: (String) -> Void) {
+        let fm = FileManager.default, base = URL(fileURLWithPath: out).appendingPathComponent("held-\(UUID().uuidString)"), box = base.appendingPathComponent("his"), key = "held-test"
+        let real = v.held, folder = base.appendingPathComponent("Holiday Photos"), note = base.appendingPathComponent("Budget.txt"), old = UserDefaults.standard.object(forKey: key)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data("Rent 100\nFood 50\n".utf8).write(to: note)
+        let art = NSImage(size: NSSize(width: 320, height: 200), flipped: false) { r in NSGradient(starting: .systemTeal, ending: .systemOrange)!.draw(in: r, angle: 60); return true }
+        let png = NSBitmapImageRep(data: art.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+        let brief = fm.temporaryDirectory.appendingPathComponent("Screenshot \(UUID().uuidString.prefix(4)).png")
+        try? png.write(to: brief)
+        UserDefaults.standard.removeObject(forKey: key)
+        let root = v.scene!.rootNode, h = Held(root, folder: box, key: key)
+        let hidden = real?.things.map(\.id) ?? []
+        root.childNodes.filter { n in hidden.contains { n.name == "Held:" + $0 } }.forEach { $0.isHidden = true }
+        v.held = h
+        func hand(_ fill: (NSPasteboard) -> Void) -> Bool {
+            let p = NSPasteboard.withUniqueName()
+            p.clearContents()
+            fill(p)
+            let s = PretendDrag(p)
+            let said = v.draggingEntered(s)
+            let looked = v.offered
+            run(0.4)
+            let took = v.performDragOperation(s)
+            v.draggingEnded(s)
+            p.releaseGlobally()
+            return took && looked && said == .copy && !v.offered
+        }
+        v.mood = .idle
+        v.company()
+        run(1)
+        let lap = v.handPlace("L").y
+        check("takes a folder", hand { $0.writeObjects([folder as NSURL]) } && h.things.count == 1)
+        run(1.5)
+        check("lifts his hands to hold it", v.handPlace("L").y - lap > 0.1, String(format: "%.2f higher", v.handPlace("L").y - lap))
+        shot("h-1-folder")
+        check("your file stays where it is", h.files(h.things[0].id)?.map { $0.resolvingSymlinksInPath().path } == [folder.resolvingSymlinksInPath().path] && fm.fileExists(atPath: folder.path))
+        check("takes a screenshot and keeps his own copy", hand { $0.writeObjects([brief as NSURL]) } && h.things.count == 2 && h.isOurs(h.things[1].files[0]))
+        try? fm.removeItem(at: brief)
+        check("still has it after macOS clears the original", h.files(h.things[1].id) != nil)
+        wait(3) { false }
+        run(1.5)
+        shot("h-2-screenshot")
+        check("takes a copied picture", hand { $0.setData(png, forType: .png) } && h.things.count == 3)
+        check("two files together stay together", hand { $0.writeObjects([note as NSURL, folder as NSURL]) } && h.things.last?.files.count == 2)
+        check("turns away plain text", !hand { $0.setString("hello", forType: .string) } && h.things.count == 4)
+        run(1.5)
+        wait(1) { false }
+        shot("h-3-several")
+        v.perform(.wave, right: true)
+        run(1.4)
+        shot("h-4-wave")
+        run(4)
+        let again = Held(SCNNode(), folder: box, key: key)
+        check("remembers after a restart", again.things.map { $0.files.map(\.lastPathComponent) } == h.things.map { $0.files.map(\.lastPathComponent) })
+        let top = h.things.last!.id
+        h.release(top)
+        check("lets go when you take something", h.things.count == 3 && fm.fileExists(atPath: note.path) && fm.fileExists(atPath: folder.path))
+        try? fm.moveItem(at: folder, to: base.appendingPathComponent("Moved"))
+        check("finds a folder you moved, after a restart", Held(SCNNode(), folder: box, key: key).things.first?.files.first?.lastPathComponent == "Moved")
+        for t in h.things { h.release(t.id) }
+        run(2)
+        check("hands go back to his lap", h.isEmpty && abs(v.handPlace("L").y - lap) < 0.05)
+        check("never writes over a file", Held.free("Budget.txt", in: base).lastPathComponent == "Budget 2.txt")
+        v.held = real
+        if let old { UserDefaults.standard.set(old, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+}
+
+/// Just enough of a drag for the self test.
+final class PretendDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    init(_ p: NSPasteboard) { draggingPasteboard = p }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { [.copy, .move, .generic] }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    func slideDraggedImage(to p: NSPoint) {}
+    var draggingFormation: NSDraggingFormation = .none
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
 }
 
 #if SHARED
