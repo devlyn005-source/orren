@@ -69,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mainMenu()
         window.orderFrontRegardless()
         view.startAnimating()
-#if SHARED
+#if SHARED || LOCAL
         if !store.bool(forKey: "met") { store.set(true, forKey: "met"); talk.show() }      // introduces himself once
 #endif
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensChanged), name: NSWorkspace.screensDidWakeNotification, object: nil)
@@ -116,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let m = NSMenu()
         m.addItem(withTitle: "Chat", action: #selector(openChat), keyEquivalent: "").target = self
         m.addItem(withTitle: "New Conversation", action: #selector(forget), keyEquivalent: "").target = self
+#if !LOCAL
         let minds = NSMenu()
         for (t, k) in [("Quick", "haiku"), ("Balanced", "sonnet"), ("Deep", "opus")] {
             let i = minds.addItem(withTitle: t, action: #selector(think(_:)), keyEquivalent: "")
@@ -123,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             i.target = self
         }
         m.addItem(withTitle: "Answers", action: nil, keyEquivalent: "").submenu = minds
+#endif
         m.addItem(.separator())
         m.addItem(withTitle: "Whistle Now", action: #selector(whistleNow), keyEquivalent: "").target = self
         let shows = NSMenu()
