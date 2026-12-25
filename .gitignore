@@ -1,0 +1,7 @@
+.DS_Store
+app/build/
+*.log
+*.blend
+*.blend1
+*.dmg
+__pycache__/
