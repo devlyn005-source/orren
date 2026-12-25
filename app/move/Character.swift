@@ -604,7 +604,10 @@ final class CharacterView: SCNView {
         notes?.step(t, facing: pointOfView?.simdWorldOrientation)
         if sway.value > 0.01 {                                          // rocks gently with the tune, chin lifting on high notes
             let k = t - phraseStart
-            want += SIMD3(0.035 * sin(k * 2.8), -0.03 - 0.05 * (tune.height - 0.5), 0.05 * sin(k * 2.8 + 0.6)) * sway.value
+            let turn: Double = 0.035 * sin(k * 2.8)
+            let lift: Double = -0.03 - 0.05 * (tune.height - 0.5)
+            let tip: Double = 0.05 * sin(k * 2.8 + 0.6)
+            want += SIMD3<Double>(turn, lift, tip) * sway.value
         }
 
         if let ledge, let d = parts["Drawer"] {
