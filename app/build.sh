@@ -20,8 +20,8 @@ cat > $A/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>Orren</string>
 <key>CFBundleIconFile</key><string>Orren</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.5</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>1.5.1</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCalendarsFullAccessUsageDescription</key><string>Orren shows your next events on his ledge. They stay on this Mac.</string>

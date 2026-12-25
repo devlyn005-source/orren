@@ -17,20 +17,24 @@ struct Dance {
 
     /// New from the ears, twice a second. A couple of steady readings start him; several poor ones stop him.
     mutating func hear(_ b: BeatFinder.Beat, now: Double) {
-        let good = b.loud > 0.004 && b.sure > (on ? 0.17 : 0.30) && b.bpm > 50
+        // From a music app any audible song will do. From elsewhere the beat has to be clear.
+        let good = b.bpm > 50 && b.loud > 0.002 && (b.music || b.sure > (on ? 0.13 : 0.20))
         keen = good ? keen + 1 : 0
         bored = good ? 0 : bored + 1
-        if !on, keen >= 3 { on = true; bpm = b.bpm; beats = 0; changeAt = 8; choose(b); step = first() }
-        if on, bored >= (b.loud < 0.002 ? 3 : 8) { on = false }
+        if !on, keen >= (b.music ? 2 : 4) { on = true; bpm = b.bpm; beats = 0; changeAt = 8; choose(b); step = first() }
+        if on, bored >= (b.loud < 0.0015 ? 3 : 8) { on = false }
         guard good, on else { return }
+        // When the beat is soft he keeps his own steady time rather than chasing it.
+        let trust = min(1, max(0, (b.sure - 0.06) / 0.14))
+        guard trust > 0 else { choose(b); return }
         // Follow the tempo gently, but jump if the song changes. Double or half speed counts as the same.
         var seen = b.bpm
         while seen > bpm * 1.5 { seen /= 2 }
         while seen < bpm / 1.5 { seen *= 2 }
-        if abs(seen - bpm) / bpm > 0.08 { if keen > 5 { bpm = b.bpm; keen = 0 } } else { bpm += (seen - bpm) * 0.25 }
+        if abs(seen - bpm) / bpm > 0.08 { if keen > 5 { bpm = b.bpm; keen = 0 } } else { bpm += (seen - bpm) * 0.25 * trust }
         // Slide into step with the hits.
         let since = (now - b.last) * bpm / 60, off = (since - beats) - (since - beats).rounded()
-        beats += off * 0.35
+        beats += off * 0.35 * trust
         choose(b)
     }
 

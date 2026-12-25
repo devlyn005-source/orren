@@ -1,90 +1,120 @@
 import AppKit
 import CoreAudio
+import os
 
 /// Finds the beat in sound. It keeps only a few seconds of loudness numbers, never the sound itself.
 final class BeatFinder {
-    struct Beat { var bpm = 0.0, sure = 0.0, loud = 0.0, bass = 0.0, last = 0.0 }      // last: time of a recent beat
+    /// last: time of a recent beat. music: it comes from a music app, so it is worth dancing to even when the beat is soft.
+    struct Beat { var bpm = 0.0, sure = 0.0, loud = 0.0, bass = 0.0, last = 0.0, music = false }
     private let hop: Int, rate: Double
-    private var n = 0, low = 0.0, low2 = 0.0, eLow = 0.0, eAll = 0.0, eHigh = 0.0, prev = 0.0
-    private var pLow = 0.0, pHigh = 0.0
+    private static let edges = [110.0, 260, 700, 2200, 6500], weight = [1.7, 1.0, 0.8, 0.9, 1.0, 1.1]
+    private let coef: [Double]
+    private var pole = [Double](repeating: 0, count: 5), sum = [Double](repeating: 0, count: 6), before = [[Double]](repeating: [0, 0], count: 6)
+    private var n = 0, eAll = 0.0
     private var flux: [Double] = [], level: [Double] = [], bassy: [Double] = []
     private var endTime = 0.0
+    private var memory: [Double] = []            // which tempos have fitted lately
     private let lock = NSLock()
     var hopRate: Double { rate / Double(hop) }
 
-    init(rate r: Double) { rate = r; hop = max(1, Int(r / 100)) }
+    init(rate r: Double) { rate = r; hop = max(1, Int(r / 100)); coef = Self.edges.map { 1 - exp(-2 * Double.pi * $0 / r) } }
 
     /// Mono samples, with the time their last one was heard.
     func hear(_ x: UnsafeBufferPointer<Float>, stride s: Int = 1, until t: Double) {
-        let a = 1 - exp(-2 * Double.pi * 140 / rate)
         lock.lock()
         defer { lock.unlock() }
         var i = 0
         while i < x.count {
             let v = Double(x[i])
-            low += a * (v - low)
-            low2 += a * (low - low2)
-            eLow += low2 * low2
+            var under = 0.0
+            for b in 0..<5 {                      // split into six bands, deep to bright
+                pole[b] += coef[b] * (v - pole[b])
+                let d = pole[b] - under
+                sum[b] += d * d
+                under = pole[b]
+            }
+            sum[5] += (v - under) * (v - under)
             eAll += v * v
-            let d = v - prev
-            prev = v
-            eHigh += d * d
             n += 1
             if n == hop {
-                let l = log(1 + 900 * (eLow / Double(hop)).squareRoot()), h = log(1 + 300 * (eHigh / Double(hop)).squareRoot())
-                flux.append(max(0, l - pLow) * 1.6 + max(0, h - pHigh))
+                var f = 0.0
+                for b in 0..<6 {
+                    let l = log(1 + 400 * (sum[b] / Double(hop)).squareRoot())
+                    f += max(0, l - max(before[b][0], before[b][1])) * Self.weight[b]
+                    before[b] = [before[b][1], l]
+                }
+                flux.append(f)
                 level.append((eAll / Double(hop)).squareRoot())
-                bassy.append(eAll > 1e-12 ? min(1, eLow / eAll) : 0)
-                pLow = l; pHigh = h; eLow = 0; eAll = 0; eHigh = 0; n = 0
+                bassy.append(eAll > 1e-12 ? min(1, sum[0] / eAll) : 0)
+                for b in 0..<6 { sum[b] = 0 }
+                eAll = 0
+                n = 0
             }
             i += s
         }
-        let keep = Int(hopRate * 7)
+        let keep = Int(hopRate * 11)
         if flux.count > keep { let k = flux.count - keep; flux.removeFirst(k); level.removeFirst(k); bassy.removeFirst(k) }
         endTime = t
     }
 
     func find() -> Beat {
         lock.lock()
-        let f0 = flux, lv = level, bs = bassy, end = endTime
+        let raw = flux, lv = level, bs = bassy, end = endTime
         lock.unlock()
         var b = Beat()
         guard !lv.isEmpty else { return b }
         let recent = lv.suffix(Int(hopRate * 2))
         b.loud = (recent.map { $0 * $0 }.reduce(0, +) / Double(recent.count)).squareRoot()
-        b.bass = bs.suffix(Int(hopRate * 3)).reduce(0, +) / Double(min(bs.count, Int(hopRate * 3)))
-        guard f0.count > Int(hopRate * 4), b.loud > 0.002 else { return b }
-        // Smooth a little, take away the average, and compare the rhythm with itself later on.
-        let c = f0.count, mean = f0.reduce(0, +) / Double(c)
-        var f = [Double](repeating: 0, count: c)
-        for i in 0..<c { f[i] = 0.25 * f0[max(0, i - 1)] + 0.5 * f0[i] + 0.25 * f0[min(c - 1, i + 1)] - mean }
+        let few = bs.suffix(Int(hopRate * 3))
+        b.bass = few.reduce(0, +) / Double(few.count)
+        if b.loud < 0.0015 { memory = []; return b }
+        guard raw.count > Int(hopRate * 4) else { return b }
+        // Keep what stands out from its surroundings, so quiet and loud passages count alike.
+        let c = raw.count, half = Int(hopRate * 0.35)
+        var add = [Double](repeating: 0, count: c + 1)
+        for i in 0..<c { add[i + 1] = add[i] + raw[i] }
+        var hits = [Double](repeating: 0, count: c)
+        for i in 0..<c { let a = max(0, i - half), z = min(c, i + half + 1), m = (add[z] - add[a]) / Double(z - a); hits[i] = max(0, raw[i] - m) / (m + 0.05) }
+        var f = hits
+        for i in 0..<c { f[i] = 0.25 * hits[max(0, i - 1)] + 0.5 * hits[i] + 0.25 * hits[min(c - 1, i + 1)] }
+        let mean = f.reduce(0, +) / Double(c)
+        for i in 0..<c { f[i] -= mean }
         let zero = f.map { $0 * $0 }.reduce(0, +) / Double(c)
-        guard zero > 1e-6 else { return b }
-        func same(_ lag: Int) -> Double { var s = 0.0; for i in lag..<c { s += f[i] * f[i - lag] }; return s / Double(c - lag) / zero }
-        let lo = Int(hopRate * 60 / 185), hi = Int(hopRate * 60 / 58)
-        var r = [Double](repeating: 0, count: hi * 2 + 3)
-        for l in (lo - 1)..<min(r.count, c / 2 + c / 4) { r[l] = same(l) }
-        var best = 0.0, at = 0
+        guard zero > 1e-7 else { return b }
+        let lo = Int(hopRate * 60 / 185), hi = Int(hopRate * 60 / 58), far = min(hi * 4 + 4, c * 3 / 4)
+        var r = [Double](repeating: 0, count: hi * 4 + 6)
+        f.withUnsafeBufferPointer { q in
+            for l in max(1, lo / 2)..<far { var s = 0.0; for i in l..<c { s += q[i] * q[i - l] }; r[l] = s / Double(c - l) / zero }
+        }
+        // A true beat keeps matching itself one, two, three and four beats later.
+        func fit(_ l: Int) -> Double {
+            var s = 0.0, w = 0.0
+            for (k, g) in [(1, 1.0), (2, 1.1), (3, 0.6), (4, 1.1)] where k * l + k < far { s += g * (r[(k * l - k / 2)...(k * l + k / 2)].max() ?? 0); w += g }
+            return w > 0 ? s / w : 0
+        }
+        if memory.count != hi + 2 { memory = [Double](repeating: 0, count: hi + 2) }
+        var best = -1.0, at = lo
         for l in lo...hi {
-            let bpm = 60 * hopRate / Double(l), taste = exp(-0.5 * pow(log2(bpm / 108) / 0.75, 2))
-            let s = (r[l] + 0.5 * max(r[2 * l], max(r[2 * l - 1], r[2 * l + 1]))) * taste
+            let bpm = 60 * hopRate / Double(l)
+            memory[l] = memory[l] * 0.82 + 0.18 * fit(l)
+            let s = memory[l] * exp(-0.5 * pow(log2(bpm / 112) / 0.95, 2))
             if s > best { best = s; at = l }
         }
-        guard at > lo - 1, at > 0 else { return b }
-        // Sharpen the tempo from the position of a later repeat.
+        // Sharpen the tempo from the furthest repeat that is in reach.
         var lag = Double(at)
-        if 2 * at + 1 < r.count {
-            let m = (max(1, 2 * at - 1)...(2 * at + 1)).max { r[$0] < r[$1] }!
-            let p = r[m - 1], q = r[m], z = m + 1 < r.count ? r[m + 1] : q, den = p - 2 * q + z
-            lag = (Double(m) + (abs(den) > 1e-9 ? max(-0.5, min(0.5, 0.5 * (p - z) / den)) : 0)) / 2
+        for k in [4, 3, 2] where k * at + k + 1 < far {
+            let m = ((k * at - k / 2 - 1)...(k * at + k / 2 + 1)).max { r[$0] < r[$1] }!
+            let p = r[m - 1], q = r[m], z = r[m + 1], den = p - 2 * q + z
+            lag = (Double(m) + (abs(den) > 1e-9 ? max(-0.5, min(0.5, 0.5 * (p - z) / den)) : 0)) / Double(k)
+            break
         }
         b.bpm = 60 * hopRate / lag
-        b.sure = max(0, min(1, 0.5 * r[at] + 0.5 * max(r[2 * at], max(r[2 * at - 1], r[2 * at + 1]))))
+        b.sure = max(0, min(1, fit(at)))
         // Where in that repeat do the hits land?
         var top = -1.0, shift = 0
         for o in 0..<at {
             var s = 0.0, x = Double(c - 1 - o), w = 1.0
-            while x >= 0 { s += f0[Int(x.rounded())] * w; x -= lag; w *= 0.93 }
+            while x >= 0 { let i = Int(x.rounded()); s += (hits[i] + 0.5 * (hits[max(0, i - 1)] + hits[min(c - 1, i + 1)])) * w; x -= lag; w *= 0.93 }
             if s > top { top = s; shift = o }
         }
         b.last = end - Double(shift) / hopRate
@@ -100,6 +130,28 @@ final class Ears {
     private let queue = DispatchQueue(label: "orren.ears", qos: .userInteractive)
     private(set) var listening = false
     var onBeat: ((BeatFinder.Beat) -> Void)?
+    private var crowd = Set<String>(), told = 0.0
+    private static let log = Logger(subsystem: "local.orren.desktop", category: "music")
+    /// Apps that are for listening to or making music. In anything else he waits for a clear beat, so films and talks don't set him off.
+    private static let players = ["com.spotify", "com.apple.music", "com.apple.itunes", "com.algoriddim", "com.tidal", "com.amazon.music", "com.deezer", "com.soundcloud", "com.image-line", "com.apple.garageband", "com.apple.logic", "com.ableton", "com.coppertino", "tv.plex.plexamp", "com.roon", "com.native-instruments", "com.serato", "com.pioneerdj", "com.qobuz", "com.bandcamp"]
+
+    /// The names of the apps making sound right now. This hears nothing and needs no permission.
+    private static func playing() -> Set<String> {
+        func value<T>(_ o: AudioObjectID, _ s: AudioObjectPropertySelector, _ start: T) -> T {
+            var a = AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain), v = start, z = UInt32(MemoryLayout<T>.size)
+            return AudioObjectGetPropertyData(o, &a, 0, nil, &z, &v) == noErr ? v : start
+        }
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain), z = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &z) == noErr, z > 0 else { return [] }
+        var list = [AudioObjectID](repeating: 0, count: Int(z) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &z, &list) == noErr else { return [] }
+        var out = Set<String>()
+        for p in list where value(p, kAudioProcessPropertyIsRunningOutput, UInt32(0)) != 0 && value(p, kAudioProcessPropertyPID, pid_t(0)) != getpid() {
+            var b = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain), n: Unmanaged<CFString>?, y = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            if AudioObjectGetPropertyData(p, &b, 0, nil, &y, &n) == noErr, let n { out.insert((n.takeRetainedValue() as String).lowercased()) }
+        }
+        return out
+    }
     var on = false { didSet { if on != oldValue { on ? begin() : end() } } }
 
     private func begin() {
@@ -127,10 +179,16 @@ final class Ears {
         // Never while a microphone is in use, so calls stay private.
         let playing = Self.running(kAudioHardwarePropertyDefaultOutputDevice) && !Self.running(kAudioHardwarePropertyDefaultInputDevice)
         if !playing { if listening { stop(); onBeat?(.init()) }; restUntil = 0; return }
+        // An app like a DJ deck can hold the speakers open in silence, so a newcomer always gets a fresh listen.
+        let here = Self.playing()
+        if !here.subtracting(crowd).isEmpty { restUntil = 0; quietSince = now }
+        crowd = here
         if !listening { if now > restUntil { start(); quietSince = now }; return }
-        guard let b = finder?.find() else { return }
-        if b.loud > 0.002 { quietSince = now }
-        if now - quietSince > 25 { stop(); restUntil = now + 45; onBeat?(.init()); return }      // something is open but silent
+        guard var b = finder?.find() else { return }
+        b.music = here.contains { app in Self.players.contains { app.hasPrefix($0) } }
+        if now - told > 5 { told = now; Self.log.notice("tempo \(Int(b.bpm.rounded())) sure \(b.sure, format: .fixed(precision: 2)) loud \(b.loud, format: .fixed(precision: 3)) musicApp \(b.music)") }
+        if b.loud > 0.0015 { quietSince = now }
+        if now - quietSince > 40 { stop(); restUntil = now + 12; onBeat?(.init()); return }      // something is open but silent
         onBeat?(b)
     }
 

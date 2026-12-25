@@ -166,6 +166,11 @@ final class SelfTest {
         let again = tunes(100)
         check("whistles once more after you click him", again == 1, "\(again) in 100 s")
         // Arm moves: each one lifts his hands and brings them exactly back.
+        // Measure from rest: he may be in the middle of a fidget of his own.
+        v.mood = .listening
+        run(2.5)
+        v.mood = .idle
+        run(0.1)
         let home = (v.handPlace("L"), v.handPlace("R"))
         for m in [Move.shake, .hair, .stretch, .sword, .chin, .wave, .startle] {
             v.perform(m, right: true)
@@ -233,7 +238,7 @@ final class SelfTest {
                 return Float(kick + snare + hat + 0.05 * sin(2 * .pi * 220 * t))
             }
             let ratio = [0.5, 1, 2].map { abs(b.bpm / (bpm * $0) - 1) }.min()!, late = (b.last - 0.11) / gap, miss = abs(late - late.rounded()) * gap
-            check("hears \(Int(bpm)) beats a minute", ratio < 0.02 && b.sure > 0.3 && miss < 0.07, String(format: "%.1f, sure %.2f, off by %.0f ms", b.bpm, b.sure, miss * 1000))
+            check("hears \(Int(bpm)) beats a minute", ratio < 0.02 && b.sure > 0.2 && miss < 0.07, String(format: "%.1f, sure %.2f, off by %.0f ms", b.bpm, b.sure, miss * 1000))
         }
         var word = 0.0, wordEnd = 0.0, gapEnd = 0.0
         var worst = 0.0
@@ -245,8 +250,8 @@ final class SelfTest {
             }
             worst = max(worst, b.sure)
         }
-        check("ignores talking", worst < 0.30, String(format: "%.2f", worst))
-        check("ignores silence and hiss", listen(8) { _ in 0 }.sure == 0 && listen(8) { _ in Float(0.05 * hiss()) }.sure < 0.30)
+        check("ignores talking", worst < 0.20, String(format: "%.2f", worst))
+        check("ignores silence and hiss", listen(8) { _ in 0 }.sure == 0 && listen(8) { _ in Float(0.05 * hiss()) }.sure < 0.20)
         // Dancing: starts, keeps to the beat, differs by song, stops with the music.
         func song(_ bpm: Double, _ loud: Double, _ bass: Double, _ secs: Int) -> Dance {
             v.dance = Dance()
@@ -272,6 +277,11 @@ final class SelfTest {
         for _ in 0..<4 { v.dance.hear(.init(), now: 0) }
         run(4)
         check("stops when the music stops", !v.dance.dancing)
+        // A soft song from a music app still gets him going; the same sound from anywhere else doesn't.
+        func soft(_ app: Bool) -> Bool { v.dance = Dance(); for i in 0..<360 { if i % 30 == 0 { v.dance.hear(.init(bpm: 90, sure: 0.05, loud: 0.02, bass: 0.2, last: 0, music: app), now: Double(i) / 60) }; v.pose(dt: 1.0 / 60) }; return v.dance.dancing }
+        let fromPlayer = soft(true), fromElsewhere = soft(false)
+        check("dances to soft music from a music app only", fromPlayer && !fromElsewhere)
+        v.dance = Dance()
         // Left alone, then disturbed.
         v.company()
         for _ in 0..<(60 * 330) { v.pose(dt: 1.0 / 60) }
