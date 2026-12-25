@@ -14,6 +14,10 @@ final class CharacterView: SCNView {
     var mayTell: () -> Bool = { true }          // messages wait while you are chatting
     var ledgeSide: () -> Double = { 1 }         // whichever side of him has room
     private(set) var ledge: Ledge?
+    // Things he is holding for you
+    var held: Held?
+    private(set) var offered = false            // something is being held out to him
+    private var pulling: String?, pulled: String?, dragsSeen = NSPasteboard(name: .drag).changeCount
     private var glanced = -9.0, nextGreeting: Double?
     // Music
     var dance = Dance()
@@ -184,6 +188,8 @@ final class CharacterView: SCNView {
         }
         notes = Notes(s.rootNode)
         ledge = Ledge(s.rootNode)
+        held = Held(s.rootNode)
+        registerForDraggedTypes(Held.types)
         pose(dt: 0)
     }
 
@@ -200,7 +206,7 @@ final class CharacterView: SCNView {
 
     /// Is anything moving quickly enough to need every frame?
     private var lively: Bool {
-        blinkStart >= 0 || talking || whistling || move != nil || dance.dancing || ledge?.moving == true || swinging.value > 0.05 || abs(trail.velocity) > 0.05 || armL.busy || armR.busy || (notes?.count ?? 0) > 0 || nod >= 0 || tapStart >= 0 || dragStart != nil
+        blinkStart >= 0 || talking || whistling || move != nil || dance.dancing || ledge?.moving == true || held?.moving == true || offered || swinging.value > 0.05 || abs(trail.velocity) > 0.05 || armL.busy || armR.busy || (notes?.count ?? 0) > 0 || nod >= 0 || tapStart >= 0 || dragStart != nil
             || abs(yaw.velocity) > 0.05 || abs(pitch.velocity) > 0.04 || abs(roll.velocity) > 0.04
     }
 
@@ -225,8 +231,14 @@ final class CharacterView: SCNView {
             let m = NSEvent.mouseLocation
             if w.frame.contains(m), clock - maskAge > 1.5 { refreshMask() }
             w.ignoresMouseEvents = !touches(m)
+            dragsSeen = NSPasteboard(name: .drag).changeCount
+        } else if dragStart == nil, NSPasteboard(name: .drag).changeCount != dragsSeen {
+            // You are carrying something from another app, so he is easier to reach than for a click.
+            w.ignoresMouseEvents = !near(NSEvent.mouseLocation)
         }
     }
+
+    private func near(_ m: NSPoint) -> Bool { ((window as? DesktopWindow)?.figure ?? window?.frame ?? .zero).insetBy(dx: 30, dy: 20).contains(m) || touches(m) }
 
     func refreshMask() {
         maskAge = clock
@@ -270,6 +282,7 @@ final class CharacterView: SCNView {
         guard mood == .idle, sleepy < 0.05, !whistling, !dance.dancing, nod < 0, dragStart == nil else { nextMove = t + 6; return }
         let late = { $0 >= 22 || $0 < 6 }(Calendar.current.component(.hour, from: Date()))
         var bag: [Move] = [.shake, .shake, .hair, .hair, .neck, .neck, .chin, .chin, .sword, .stretch] + (late ? [.stretch, .stretch] : [])
+        if held?.isEmpty == false { bag = [.hair, .neck, .neck, .sword] }      // one hand always stays on what he is holding
         if leaves, t - lastLeaf > 600 { bag += [.leaf, .leaf] }
         bag.removeAll { $0 == lastMove }
         let c = lastCompany
@@ -279,7 +292,8 @@ final class CharacterView: SCNView {
 
     /// Returns what the rest of him does along with his arms: head turn, lean back, and how shut his eyes are.
     private func armStep(_ t: Double, dt: Double) -> (head: V3, tip: Double, shut: Double) {
-        var l = Arm.Pose(), r = Arm.Pose(), shake = V3(), flap = V3(), head = V3(), tip = 0.0, shut = 0.0, gape = 0.0
+        let still = offered ? Held.reach : held?.isEmpty == false ? Held.grip : Arm.Pose()
+        var l = still, r = still, shake = V3(), flap = V3(), head = V3(), tip = 0.0, shut = 0.0, gape = 0.0
         func bump(_ k: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double {
             func s(_ x: Double) -> Double { let c = max(0, min(1, x)); return c * c * (3 - 2 * c) }
             return s((k - a) / (b - a)) * (1 - s((k - c) / (d - c)))
@@ -598,13 +612,18 @@ final class CharacterView: SCNView {
         case .talking: want = [0.14 + 0.07 * sin(s * 0.9) + 0.04 * sin(s * 2.1), 0.02 + 0.035 * sin(s * 1.7) + 0.03 * voiced, 0.035 * sin(s * 1.15)]; rate = 3.4
         }
 
+        if offered { want = [0.10, 0.20, 0.03]; rate = 4 }              // looks at what you are handing him
+
         let tune = whistleStep(t, sleepy: sleepy)
         lips.step(to: tune.purse, rate: 22, dt: dt)
         sway.step(to: whistling ? 1 : 0, rate: 3, dt: dt)
         notes?.step(t, facing: pointOfView?.simdWorldOrientation)
         if sway.value > 0.01 {                                          // rocks gently with the tune, chin lifting on high notes
             let k = t - phraseStart
-            want += SIMD3(0.035 * sin(k * 2.8), -0.03 - 0.05 * (tune.height - 0.5), 0.05 * sin(k * 2.8 + 0.6)) * sway.value
+            let turn: Double = 0.035 * sin(k * 2.8)
+            let lift: Double = -0.03 - 0.05 * (tune.height - 0.5)
+            let tip: Double = 0.05 * sin(k * 2.8 + 0.6)
+            want += SIMD3<Double>(turn, lift, tip) * sway.value
         }
 
         if let ledge, let d = parts["Drawer"] {
@@ -687,6 +706,11 @@ final class CharacterView: SCNView {
 
         shutNow = max(lids(t), Int((sleepy * 5.2).rounded(.down)))
         shutNow = min(5, max(shutNow, Int((max(act.shut, groove.lids) * 5).rounded())))
+        if let held, !held.isEmpty {
+            let busy = move != nil || dragged, a = V3(handPlace("L")), b = V3(handPlace("R"))
+            held.step(dt: dt, lifted: busy ? nil : (a + b) / 2, facing: pointOfView?.simdWorldOrientation)
+        }
+
         for side in ["L", "R"] {
             for k in 1...5 { parts["Shut\(side)\(k)"]?.node.isHidden = k != shutNow }
             parts["Lid" + side]?.node.isHidden = shutNow != 0
@@ -718,12 +742,14 @@ final class CharacterView: SCNView {
         guard let w = window else { return }
         dragStart = (NSEvent.mouseLocation, w.frame.origin)
         dragged = false
+        pulling = heldUnder(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let d = dragStart, let w = window else { return }
         let m = NSEvent.mouseLocation
         if !dragged, hypot(m.x - d.mouse.x, m.y - d.mouse.y) < 4 { return }
+        if let id = pulling { dragStart = nil; pull(id, with: event); return }
         dragged = true
         w.setFrameOrigin(NSPoint(x: d.origin.x + m.x - d.mouse.x, y: d.origin.y + m.y - d.mouse.y))
         onDrag?()
@@ -733,6 +759,12 @@ final class CharacterView: SCNView {
         guard dragStart != nil else { return }
         dragStart = nil
         if dragged { dragged = false; settleAnew(); onMoved?(); return }
+        if let id = pulling, let t = held?.things.first(where: { $0.id == id }) {      // a tap on it tells you what it is
+            pulling = nil
+            company()
+            tell(t)
+            return
+        }
         // Below or beside him is the ledge; anything else is him.
         if let h = hitTest(convert(event.locationInWindow, from: nil), options: [.searchMode: SCNHitTestSearchMode.closest.rawValue]).first,
            ["Base", "Drawer", "Flame", "Lettering"].contains(h.node.name ?? h.node.parent?.name ?? "") || ["Base", "Drawer", "Flame"].contains(h.node.parent?.name ?? ""),
@@ -743,5 +775,68 @@ final class CharacterView: SCNView {
 
     override func rightMouseDown(with event: NSEvent) {
         if let m = menuProvider?() { NSMenu.popUpContextMenu(m, with: event, for: self) }
+    }
+
+    // MARK: Handing things over
+
+    private func heldUnder(_ event: NSEvent) -> String? {
+        guard held?.isEmpty == false else { return nil }
+        let hit = hitTest(convert(event.locationInWindow, from: nil), options: [.searchMode: SCNHitTestSearchMode.closest.rawValue]).first
+        return hit?.node.name.flatMap { $0.hasPrefix("Held:") ? String($0.dropFirst(5)) : nil }
+    }
+
+    private func tell(_ t: Held.Thing) {
+        guard let held else { return }
+        ledge?.browse([Notice(id: "held" + t.id, symbol: held.symbol(t), text: held.name(t))])
+    }
+
+    private func pull(_ id: String, with event: NSEvent) {
+        pulling = nil
+        company()
+        guard let files = held?.files(id) else {
+            held?.release(id)
+            ledge?.browse([Notice(id: "gone", symbol: "questionmark.folder.fill", text: "That file is gone")])
+            return
+        }
+        let at = convert(event.locationInWindow, from: nil), art = held?.picture(id), size = NSSize(width: 96, height: 87)
+        let items = files.enumerated().map { i, f -> NSDraggingItem in
+            let d = NSDraggingItem(pasteboardWriter: f as NSURL)
+            d.setDraggingFrame(NSRect(x: at.x - size.width / 2, y: at.y - size.height / 2, width: size.width, height: size.height), contents: i == 0 ? art : nil)
+            return d
+        }
+        pulled = id
+        beginDraggingSession(with: items, event: event, source: self)
+    }
+
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        guard s.draggingSource as? CharacterView !== self else { return [] }          // back into his own hands: nothing changes
+        if !offered { company(); settleAnew(); stopWhistling(); move = nil; offered = true }
+        return answer(s)
+    }
+    override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation { s.draggingSource as? CharacterView === self ? [] : answer(s) }
+    override func draggingExited(_ s: NSDraggingInfo?) { offered = false }
+    override func draggingEnded(_ s: NSDraggingInfo) { offered = false }
+    override func prepareForDragOperation(_ s: NSDraggingInfo) -> Bool { true }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        offered = false
+        guard held?.take(s.draggingPasteboard) == true else { return false }
+        nod = clock
+        return true
+    }
+
+    /// Never a move: whoever is handing it over keeps the original.
+    private func answer(_ s: NSDraggingInfo) -> NSDragOperation {
+        for o in [NSDragOperation.copy, .generic, .link] where s.draggingSourceOperationMask.contains(o) { return o }
+        return []
+    }
+}
+
+extension CharacterView: NSDraggingSource {
+    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { [.copy, .move, .link, .generic] }
+
+    /// If it was put down somewhere he lets go of it. If not, it goes back to his hands.
+    func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) {
+        if !operation.isEmpty, let id = pulled { held?.release(id) }
+        pulled = nil
     }
 }

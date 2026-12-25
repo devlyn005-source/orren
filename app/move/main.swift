@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         news.onNotice = { [weak self] in self?.view.ledge?.post($0) }
         chat.body = view
         talk = ChatWindow(chat: chat, figure: window)
+        view.held?.onChange = { [weak self] in DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.view.refreshMask() } }
         applyLevel()
         place()
 
@@ -134,6 +135,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             i.target = self
         }
         m.addItem(withTitle: "On the Ledge", action: nil, keyEquivalent: "").submenu = shows
+        if let held = view.held, !held.isEmpty {
+            let hands = NSMenu()
+            for t in held.things.reversed() {
+                let i = hands.addItem(withTitle: held.name(t), action: #selector(showHeld(_:)), keyEquivalent: "")
+                i.representedObject = t.id
+                i.target = self
+                i.toolTip = "Show in Finder"
+            }
+            hands.addItem(.separator())
+            hands.addItem(withTitle: "Put Everything Down", action: #selector(putDown), keyEquivalent: "").target = self
+            m.addItem(withTitle: "In His Hands", action: nil, keyEquivalent: "").submenu = hands
+        }
         let moves = NSMenu()
         moves.addItem(withTitle: "Dance", action: #selector(danceNow), keyEquivalent: "").target = self
         for a in Move.offered {
@@ -241,6 +254,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         store.set(on, forKey: k)
         if k == "clock" { view.ledge?.showsTime = on }
         news.refresh()
+    }
+    @objc func showHeld(_ i: NSMenuItem) {
+        if let id = i.representedObject as? String, let f = view.held?.files(id) { NSWorkspace.shared.activateFileViewerSelecting(f) }
+    }
+    @objc func putDown() {
+        guard let stuck = view.held?.putDown(), !stuck.isEmpty else { return }
+        let a = NSAlert()
+        a.messageText = "Orren is still holding \(stuck.count == 1 ? stuck[0] : "\(stuck.count) things")"
+        a.informativeText = "He couldn't put it on your desktop. Drag it off him to where you want it."
+        a.runModal()
     }
     @objc func openChat() { talk.show() }
 #if SHARED

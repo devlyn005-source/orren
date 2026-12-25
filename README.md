@@ -8,6 +8,7 @@ A small silver-haired knight who sits on a medieval ledge on your Mac desktop.
 
 - Looks around, blinks, swings his legs, checks his sword, stretches, whistles silently and dozes off
 - Shows the time, battery warnings and, if you allow it, your calendar and reminders on the ledge
+- Holds files, folders and screenshots for you: drop them on him, and drag them off again when you need them
 - Dances to the beat of whatever music is playing, if you allow it
 - Chats with you in the voice of a dry, loyal knight, if you add your own Anthropic API key
 
@@ -26,6 +27,7 @@ You need macOS 14 or later. Dancing needs macOS 14.2. The app is built for Apple
 - Everything except chat is free. Chat uses your own [Anthropic API key](https://platform.claude.com/settings/keys), and Anthropic charges you for what you use. A Claude subscription doesn't cover it.
 - Your key is kept in your Mac's keychain and sent only to Anthropic, along with what you type to him.
 - Calendar, reminders and music stay on your Mac. He listens to music only to find the beat, and nothing is recorded.
+- Files you hand him stay where they are. He only remembers them. Screenshots and pictures with no place of their own are kept in his folder on your Mac until you take them.
 - The microphone is used only when you press its button. If your Mac can't recognise speech by itself, Apple's speech service does it.
 
 ## Build it yourself
