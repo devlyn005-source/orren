@@ -174,7 +174,7 @@ final class Chat: ObservableObject {
     }
 
     func removeKey() { stop(); ClaudeClient.key = nil; code = ""; problem = nil; account = .signedOut }
-#else
+#elseif !LOCAL
 
     func signIn() {
         account = .signingIn
@@ -242,11 +242,15 @@ struct ChatView: View {
             switch chat.account {
             case .ready: conversation
             case .checking: Spacer(); ProgressView().controlSize(.small); Spacer()
+#if LOCAL
+            case .missing, .signedOut, .signingIn: notice("My voice fails me", ClaudeClient.trouble ?? "Try again.", "Check Again") { chat.account = .checking; chat.refresh() }
+#else
             case .missing: notice("The road ends here", "I can't find Claude. Orren talks through the Claude app. Open Claude on this Mac once, then check again.", "Check Again") { chat.refresh() }
+#endif
 #if SHARED
             case .signedOut: keyEntry
             case .signingIn: Spacer(); ProgressView().controlSize(.small); Text("Checking your key").font(.system(size: 13)).foregroundStyle(Ink.quiet).padding(.top, 8); Spacer()
-#else
+#elseif !LOCAL
             case .signedOut: notice("Well met, traveller", "Sign in and we can talk. Orren answers using your own Claude account. Your browser will open so you can sign in. This also signs in Claude Code on this Mac.", "Sign In to Claude") { chat.signIn() }
             case .signingIn: signingIn
 #endif
@@ -304,7 +308,7 @@ struct ChatView: View {
             Spacer()
         }.padding(.horizontal, 20)
     }
-#else
+#elseif !LOCAL
     private var signingIn: some View {
         VStack(alignment: .leading, spacing: 12) {
             Spacer()

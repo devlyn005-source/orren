@@ -48,6 +48,32 @@ final class SelfTest {
         let c = URLSessionConfiguration.ephemeral
         c.protocolClasses = [StandIn.self]
         ClaudeClient.testSession = URLSession(configuration: c)
+#elseif LOCAL
+        // The real on-device model first, then a stand-in with known answers.
+        check("Apple's on-device model is ready", ClaudeClient.locate() != nil, ClaudeClient.trouble ?? "")
+        chat.refresh()
+        wait(5) { chat.account != .checking }
+        check("ready to talk with no account or key", chat.account == .ready, "\(chat.account)")
+        chat.send("Hello, who are you?")
+        wait(40) { !chat.busy }
+        check("the real model answers", chat.lines.count == 2 && chat.problem == nil, chat.lines.last?.text ?? "")
+        chat.forget()
+        let long = (0..<40).map { [$0 % 2 == 0 ? "user" : "assistant", String(repeating: "x", count: 500)] }
+        check("long conversations are trimmed", ClaudeClient.recent(long).count == 12 && ClaudeClient.recent(long).first?[0] == "user")
+        ClaudeClient.testReply = { prompt, before in
+            let words = (before > 0 ? "Still here. (resumed)" : "Orren. I sit here. You talk, I listen.").split(separator: " "), gap = prompt.hasPrefix("slow") ? 800 : 60
+            return AsyncThrowingStream { out in
+                let t = Task {
+                    do {
+                        try await Task.sleep(for: .milliseconds(300))
+                        if prompt == "break" { throw URLError(.unknown) }
+                        for i in words.indices { out.yield(words[...i].joined(separator: " ")); try await Task.sleep(for: .milliseconds(gap)) }
+                        out.finish()
+                    } catch { out.finish(throwing: error) }
+                }
+                out.onTermination = { _ in t.cancel() }
+            }
+        }
 #else
         // The real Claude, which is not signed in for this app.
         check("finds Claude", ClaudeClient.locate() != nil)

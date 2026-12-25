@@ -35,6 +35,8 @@ xcode-select --install   # once, if you don't have Apple's Command Line Tools
 app/build.sh             # makes app/build/Orren.app
 ```
 
+For chat with no API key and no cost, run `app/build.sh local` instead. He then answers with Apple's on-device model, which is private and works offline but knows less than Claude. It needs macOS 26 or later on Apple silicon, with Apple Intelligence turned on.
+
 To change the 3D model, edit `model/build_orren_app.py` and export it with [Blender](https://www.blender.org) 5.3:
 
 ```sh
